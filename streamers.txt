@@ -1,0 +1,5 @@
+# One Twitch username per line (the part after twitch.tv/).
+# Lines starting with # are ignored. Up to 100 streamers.
+streamer_one
+streamer_two
+streamer_three
