@@ -1,16 +1,22 @@
-"""Post a Discord message when any streamer in streamers.txt goes live on Twitch.
+"""Post a Discord message when any of your Twitch streamers goes live.
 
-Runs once per call (GitHub Actions calls it on a schedule). Remembers who was
-already live in state.json so each stream is announced only once.
+Runs once per call (GitHub Actions calls it on a schedule). Remembers which
+streams were already announced in state.json so each is announced only once.
+
+The streamer list comes from the STREAMERS secret, so it stays hidden even in a
+public repository. state.json only holds Twitch stream ID numbers, and the
+logs only print counts, so neither reveals who is on the list.
 
 Needs these environment variables (set as GitHub repository secrets):
-  TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, DISCORD_WEBHOOK_URL
+  TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, DISCORD_WEBHOOK_URL,
+  STREAMERS  usernames separated by commas, spaces or new lines
 Optional:
   PING  text put above the alert, e.g. "@here" or "<@&ROLE_ID>" (default: none)
 """
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -19,7 +25,6 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).parent
-STREAMERS_FILE = HERE / "streamers.txt"
 STATE_FILE = HERE / "state.json"
 TWITCH_PURPLE = 0x9146FF
 
@@ -43,11 +48,11 @@ def http(method, url, headers=None, body=None):
 
 def read_streamers():
     names = []
-    for line in STREAMERS_FILE.read_text(encoding="utf-8").splitlines():
-        line = line.split("#", 1)[0].strip().lower()
-        if line:
+    for item in re.split(r"[,\s]+", os.environ.get("STREAMERS", "")):
+        item = item.strip().strip("@").rstrip("/").lower()
+        if item:
             # Accept full links like https://twitch.tv/name too.
-            names.append(line.rstrip("/").rsplit("/", 1)[-1])
+            names.append(item.rsplit("/", 1)[-1])
     return list(dict.fromkeys(names))[:100]  # Twitch allows 100 per request
 
 
@@ -85,7 +90,6 @@ def announce(webhook, stream, avatar, ping):
         "allowed_mentions": {"parse": ["everyone", "roles", "users"]},
     }
     http("POST", webhook, body=body)
-    print(f"Announced {login}")
 
 
 def main():
@@ -96,15 +100,18 @@ def main():
 
     streamers = read_streamers()
     if not streamers:
-        sys.exit("streamers.txt is empty")
+        sys.exit("The STREAMERS secret is empty or missing")
 
     token = twitch_token(client_id, secret)
     live = twitch_get(
         "streams", [("user_login", s) for s in streamers] + [("type", "live"), ("first", "100")], client_id, token
     )
 
-    state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
-    new = [s for s in live if state.get(s["user_login"]) != s["id"]]
+    # state.json is a list of stream IDs already announced (no usernames).
+    state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else []
+    if not isinstance(state, list):
+        state = []
+    new = [s for s in live if s["id"] not in state]
 
     avatars = {}
     if new:
@@ -114,9 +121,9 @@ def main():
         announce(webhook, stream, avatars.get(stream["user_id"]), ping)
         time.sleep(1)  # stay well under Discord's webhook rate limit
 
-    new_state = {s["user_login"]: s["id"] for s in live}
+    new_state = sorted(s["id"] for s in live)
     if new_state != state:
-        STATE_FILE.write_text(json.dumps(new_state, indent=2, sort_keys=True) + "\n")
+        STATE_FILE.write_text(json.dumps(new_state) + "\n")
     print(f"Checked {len(streamers)} streamers, {len(live)} live, {len(new)} announced")
 
 
